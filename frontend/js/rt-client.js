@@ -1,6 +1,6 @@
 // MatAtölye · Firebase Tabanlı WebRTC P2P Mesh (Maks. 4 Kişi), Presence Temizliği ve Ortak PDF/Matematik Tahtası Motoru
 import { openFile } from "./pdfmotor.js";
-import { RTC_CONFIG } from "./rtc-config.js";
+import { RTC_CONFIG } from "../../backend/rtc-config.js";
 
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 

@@ -24,12 +24,12 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { KONU, bul } from "../konular.js";
-import { slugifyTr, DEPO_SINIFLAR } from "../soru-depo.js";
+import { KONU, bul } from "../frontend/js/konular.js";
+import { slugifyTr, DEPO_SINIFLAR } from "../frontend/js/soru-depo.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJE_KOKU = path.resolve(__dirname, "..");
-const ACIK_DEPO_YOLU = path.resolve(PROJE_KOKU, "soru-deposu");
+const ACIK_DEPO_YOLU = path.resolve(PROJE_KOKU, "database", "soru-deposu");
 
 const GECERLI_ZORLUK = new Set(["kolay", "orta", "zor"]);
 const YASAK_ZORLUK_ADLARI = new Set(["sari", "sarı", "mavi", "pembe"]);
@@ -70,7 +70,7 @@ export function altBaslikSlug(altAd) {
 export function parseArgs(argv) {
   const opts = {
     girdi: "",
-    hedef: "soru-deposu",
+    hedef: "database/soru-deposu",
     gorselKlasoru: "",
     gorselHarita: "",
     sadeceDogrula: false,

@@ -1,9 +1,9 @@
 // MatAtölye · giriş, kayıt, e-posta doğrulama, onay bekleme, yönetici paneli + araçlara yönlendirme
-import { fb } from "./fb.js";
+import { fb } from "../../backend/fb.js";
 import { adminView } from "./admin.js";
-import { SITE_NAME } from "./config.js";
-import jeopardyCssUrl from "./jeopardy.css?url";
-import modernCssUrl from "./modern.css?url";
+import { SITE_NAME } from "../../backend/config.js";
+import jeopardyCssUrl from "../styles/jeopardy.css?url";
+import modernCssUrl from "../styles/modern.css?url";
 let classroomTools;
 
 function ensureGameStyles() {

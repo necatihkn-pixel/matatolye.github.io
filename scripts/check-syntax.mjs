@@ -1,9 +1,20 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-const files = readdirSync(".")
-  .filter((f) => f.endsWith(".js") || f.endsWith(".mjs"))
-  .sort();
+const TARGET_DIRS = ["frontend/js", "backend", "scripts"];
+const files = ["vite.config.js"].filter((f) => existsSync(f));
+
+for (const dir of TARGET_DIRS) {
+  if (!existsSync(dir)) continue;
+  for (const name of readdirSync(dir)) {
+    if (name.endsWith(".js") || name.endsWith(".mjs")) {
+      files.push(path.join(dir, name));
+    }
+  }
+}
+
+files.sort();
 
 let failed = false;
 for (const file of files) {

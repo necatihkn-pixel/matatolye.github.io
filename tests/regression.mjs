@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
+import path from 'node:path';
 import {createRequire} from 'node:module';
 import {Window} from 'happy-dom';
 const require = createRequire(import.meta.url);
@@ -32,11 +33,11 @@ window.HTMLCanvasElement.prototype.toDataURL=function(...args){return native(thi
 globalThis.Image=class {
  set src(v){this.canvas=createCanvas(100,100);queueMicrotask(()=>v==='bad'?this.onerror?.():this.onload?.());}
 };
-const {layout,drawPage,drawKey,builderView,testsView}=await import('../test.js');
-const {makePdf}=await import('../pdfyaz.js');
-const {deadline,waitFor,odevOgrenciView}=await import('../odev.js');
-const {encode,thumb}=await import('../pdfmotor.js');
-const {kesView}=await import('../soru.js');
+const {layout,drawPage,drawKey,builderView,testsView}=await import('../frontend/js/test.js');
+const {makePdf}=await import('../frontend/js/pdfyaz.js');
+const {deadline,waitFor,odevOgrenciView}=await import('../frontend/js/odev.js');
+const {encode,thumb}=await import('../frontend/js/pdfmotor.js');
+const {kesView}=await import('../frontend/js/soru.js');
 const $=s=>document.querySelector(s);
 const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tick=(ms=20)=>new Promise(r=>setTimeout(r,ms));
@@ -56,13 +57,18 @@ test('Test listesi yüklenemezse hata metni güvenle gösterilir ve tekrar denen
 });
 
 test('Tüm yerel JS bağımlılıkları mevcut dosyalara işaret eder ve harici CDN/importmap kalıntısı yoktur',()=>{
- const html=readFileSync('index.html','utf8');
+ const html=readFileSync('frontend/index.html','utf8');
  assert.equal(/<script type="importmap">/i.test(html),false,'manuel importmap kaldırılmalı');
  assert.equal(/gstatic\.com\/firebasejs|cdn\.jsdelivr\.net/i.test(html),false,'harici CDN bağımlılığı olmamalı');
- const existing=new Set(readdirSync('.'));
- for(const f of readdirSync('.').filter(f=>f.endsWith('.js') && f!=='vite.config.js')){
-  const s=readFileSync(f,'utf8');
-  for(const m of s.matchAll(/from ["']\.\/([\w.-]+\.(?:js|css))(?:\?url)?["']/g))assert(existing.has(m[1]),`${f} -> ${m[1]}`);
+ for(const dir of ['frontend/js','backend']){
+  for(const f of readdirSync(dir).filter(f=>f.endsWith('.js'))){
+   const full=path.join(dir,f);
+   const s=readFileSync(full,'utf8');
+   for(const m of s.matchAll(/from ["'](\.\.?\/[\w./-]+\.(?:js|css))(?:\?url)?["']/g)){
+    const resolved=path.resolve(dir,m[1]);
+    assert(existsSync(resolved),`${full} -> ${m[1]}`);
+   }
+  }
  }
 });
 test('A4 soru yerleşimi: 480 kombinasyon, başlık/altbilgi sınırları ve en-boy oranı',()=>{

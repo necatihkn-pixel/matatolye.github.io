@@ -1,5 +1,5 @@
 // Firebase bağlantı katmanı: uygulamanın geri kalanı Firebase'i yalnızca bu dosya üzerinden kullanır.
-import { memo, mapLimit, shortCache } from "./perf.js";
+import { memo, mapLimit, shortCache } from "../frontend/js/perf.js";
 import { ADMIN_EMAIL } from "./config.js";
 import { firebaseConfig, isFirebaseConfigured, missingFirebaseKeys } from "./firebase-config.js";
 import { initializeApp } from "firebase/app";

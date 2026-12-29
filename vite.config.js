@@ -1,19 +1,47 @@
-import { cpSync, existsSync } from "node:fs";
+import { cpSync, createReadStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
-const STATIC_ENTRIES = ["assets", "gorseller", "soru-deposu", "favicon.jpg"];
+const frontendDir = path.resolve(rootDir, "frontend");
+const databaseDir = path.resolve(rootDir, "database");
+const distDir = path.resolve(rootDir, "dist");
 
-function copyStaticRuntimeDirs() {
+const STATIC_MAPPINGS = [
+  [path.resolve(frontendDir, "assets"), path.resolve(distDir, "assets")],
+  [path.resolve(frontendDir, "gorseller"), path.resolve(distDir, "gorseller")],
+  [path.resolve(frontendDir, "favicon.jpg"), path.resolve(distDir, "favicon.jpg")],
+  [path.resolve(databaseDir, "soru-deposu"), path.resolve(distDir, "soru-deposu")]
+];
+
+const MIME_TYPES = {
+  ".json": "application/json; charset=utf-8",
+  ".webp": "image/webp",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml"
+};
+
+function matatolyeStaticPlugin() {
   return {
-    name: "matatolye-copy-static",
+    name: "matatolye-static-layers",
+    configureServer(server) {
+      const repoDir = path.resolve(databaseDir, "soru-deposu");
+      server.middlewares.use("/soru-deposu", (req, res, next) => {
+        const clean = decodeURIComponent((req.url || "/").split("?")[0]);
+        const target = path.resolve(repoDir, "." + clean);
+        if (!target.startsWith(repoDir) || !existsSync(target) || !statSync(target).isFile()) {
+          return next();
+        }
+        const ext = path.extname(target).toLowerCase();
+        if (MIME_TYPES[ext]) res.setHeader("Content-Type", MIME_TYPES[ext]);
+        createReadStream(target).pipe(res);
+      });
+    },
     closeBundle() {
-      const distDir = path.resolve(rootDir, "dist");
-      for (const entry of STATIC_ENTRIES) {
-        const src = path.resolve(rootDir, entry);
-        const dest = path.resolve(distDir, entry);
+      for (const [src, dest] of STATIC_MAPPINGS) {
         if (existsSync(src)) {
           cpSync(src, dest, { recursive: true, force: true });
         }
@@ -23,11 +51,18 @@ function copyStaticRuntimeDirs() {
 }
 
 export default defineConfig({
+  root: frontendDir,
+  envDir: rootDir,
   base: "./",
   publicDir: false,
-  plugins: [copyStaticRuntimeDirs()],
+  plugins: [matatolyeStaticPlugin()],
+  server: {
+    fs: {
+      allow: [rootDir]
+    }
+  },
   build: {
-    outDir: "dist",
+    outDir: distDir,
     emptyOutDir: true,
     target: "es2022"
   }

@@ -2,7 +2,7 @@
 import { QR } from "./qr.js";
 import { onDetach } from "./perf.js";
 import { createGameAudio, copyText, openGameModal } from "./game-common.js";
-import { RTC_CONFIG } from "./rtc-config.js";
+import { RTC_CONFIG } from "../../backend/rtc-config.js";
 import {
   makeRoomCode,
   detectDeviceKind,

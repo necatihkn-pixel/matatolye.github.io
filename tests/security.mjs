@@ -3,7 +3,7 @@ import {writeBatch,doc,setDoc,getDoc,updateDoc,deleteDoc,collection,getDocs,serv
 import {readFileSync} from 'node:fs';
 setLogLevel('silent');
 const env = await initializeTestEnvironment({projectId:'demo-mat',firestore:{
-  host:'127.0.0.1',port:8080,rules:readFileSync('firestore.rules','utf8')
+  host:'127.0.0.1',port:8080,rules:readFileSync('database/firestore.rules','utf8')
 }});
 let count = 0;
 async function check(allowed, op) {
