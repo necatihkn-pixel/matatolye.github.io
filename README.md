@@ -5,24 +5,25 @@ Matematik öğretmenleri için ücretsiz çalışma alanı: PDF'ten soru kesme, 
 ## Klasör Yapısı
 
 ```text
-├── frontend/              # Arayüz katmanı (HTML, CSS, istemci modülleri, görseller)
-│   ├── index.html         # Ana giriş sayfası (Vite root)
-│   ├── styles/            # Tüm CSS stil dosyaları
-│   ├── js/                # Sayfa, araç, oyun ve PDF/KaTeX istemci modülleri
-│   ├── assets/            # Logolar, ikonlar ve yerel fontlar
-│   └── gorseller/         # Arayüz görselleri
-├── backend/               # Bulut servis & yapılandırma katmanı
-│   ├── fb.js              # Firebase Auth & Firestore erişim katmanı
-│   ├── firebase-config.js # Ortam değişkeni (.env) tabanlı Firebase yapılandırması
-│   ├── config.js          # Uygulama ve yönetici ayarları
-│   └── rtc-config.js      # WebRTC STUN/TURN ve canlı oda ayarları
-├── database/              # Veritabanı kuralları, indeksler ve merkezi soru deposu
-│   ├── firestore.rules    # Cloud Firestore güvenlik kuralları
+├── frontend/                   # Arayüz katmanı (HTML, CSS, istemci modülleri, görseller)
+│   ├── index.html              # Ana giriş sayfası (Vite root)
+│   ├── styles/                 # Tüm CSS stil dosyaları
+│   ├── js/                     # Sayfa, araç, oyun ve PDF/KaTeX istemci modülleri
+│   ├── assets/                 # Logolar, ikonlar ve yerel fontlar
+│   └── gorseller/              # Arayüz görselleri
+├── backend/                    # Katmanlı servis mimarisi (config → core → repositories → services)
+│   ├── index.js                # Tek dış giriş noktası (Facade: `fb` ve servis dışa aktarımları)
+│   ├── config/                 # Uygulama, Firebase (.env) ve WebRTC yapılandırmaları
+│   ├── core/                   # Firebase SDK başlatma, REST/beacon taşıma ve oturum önbelleği
+│   ├── repositories/           # Saf Firestore veri erişim katmanı (user, workspace, homework, feedback, live, transfer, room)
+│   └── services/               # İş mantığı, yetkilendirme, doğrulama ve önbellek orkestrasyonu
+├── database/                   # Veritabanı kuralları, indeksler ve merkezi soru deposu
+│   ├── firestore.rules         # Cloud Firestore güvenlik kuralları
 │   ├── firestore.indexes.json
-│   └── soru-deposu/       # Statik merkezi soru paketleri (katalog.json + WebP/çözümler)
-├── docs/                  # Kurulum ve geliştirme dokümanları
-├── scripts/               # Sözdizimi kontrolü ve soru paketi araçları
-└── tests/                 # Güvenlik ve regresyon testleri
+│   └── soru-deposu/            # Statik merkezi soru paketleri (katalog.json + WebP/çözümler)
+├── docs/                       # Kurulum ve geliştirici dokümanları
+├── scripts/                    # Sözdizimi kontrolü ve soru paketi araçları
+└── tests/                      # Güvenlik ve regresyon testleri
 ```
 
 ## Geliştirme

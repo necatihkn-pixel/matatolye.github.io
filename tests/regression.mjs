@@ -60,14 +60,21 @@ test('Tüm yerel JS bağımlılıkları mevcut dosyalara işaret eder ve harici 
  const html=readFileSync('frontend/index.html','utf8');
  assert.equal(/<script type="importmap">/i.test(html),false,'manuel importmap kaldırılmalı');
  assert.equal(/gstatic\.com\/firebasejs|cdn\.jsdelivr\.net/i.test(html),false,'harici CDN bağımlılığı olmamalı');
- for(const dir of ['frontend/js','backend']){
-  for(const f of readdirSync(dir).filter(f=>f.endsWith('.js'))){
-   const full=path.join(dir,f);
-   const s=readFileSync(full,'utf8');
-   for(const m of s.matchAll(/from ["'](\.\.?\/[\w./-]+\.(?:js|css))(?:\?url)?["']/g)){
-    const resolved=path.resolve(dir,m[1]);
-    assert(existsSync(resolved),`${full} -> ${m[1]}`);
-   }
+ const walk=(dir)=>{
+  const out=[];
+  for(const ent of readdirSync(dir,{withFileTypes:true})){
+   const full=path.join(dir,ent.name);
+   if(ent.isDirectory()) out.push(...walk(full));
+   else if(ent.name.endsWith('.js')) out.push(full);
+  }
+  return out;
+ };
+ for(const full of [...walk('frontend/js'),...walk('backend')]){
+  const dir=path.dirname(full);
+  const s=readFileSync(full,'utf8');
+  for(const m of s.matchAll(/from ["'](\.\.?\/[\w./-]+\.(?:js|css))(?:\?url)?["']/g)){
+   const resolved=path.resolve(dir,m[1]);
+   assert(existsSync(resolved),`${full} -> ${m[1]}`);
   }
  }
 });
