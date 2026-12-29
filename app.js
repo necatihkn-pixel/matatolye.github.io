@@ -1,8 +1,23 @@
 // MatAtölye · giriş, kayıt, e-posta doğrulama, onay bekleme, yönetici paneli + araçlara yönlendirme
 import { fb } from "./fb.js";
 import { adminView } from "./admin.js";
-import { ADMIN_EMAIL, SITE_NAME } from "./config.js";
+import { SITE_NAME } from "./config.js";
+import jeopardyCssUrl from "./jeopardy.css?url";
+import modernCssUrl from "./modern.css?url";
 let classroomTools;
+
+function ensureGameStyles() {
+  if (typeof document === "undefined" || document.querySelector("link.game-style")) return;
+  for (const href of [jeopardyCssUrl, modernCssUrl]) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.className = "game-style";
+    link.media = "not all";
+    link.href = href;
+    document.head.append(link);
+  }
+}
+ensureGameStyles();
 
 const $ = s => document.querySelector(s);
 const E = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -11,7 +26,7 @@ let routeGeneration = 0, authReady = false;
 let user = null, profile = null, profUid = null, busy = false;
 
 const logout = async () => { await fb.signOut(); location.hash = "#/giris" };
-const isAdmin = () => !!user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+const isAdmin = () => fb.isAdmin();
 
 /* ---------- Hata mesajları (Firebase kodları → Türkçe) ---------- */
 const ERR = {
@@ -482,6 +497,17 @@ async function route() {
   // Herkesin erişebileceği tanıtım ve etkileşimli demo ekranları
   if (h === "/tanitim") { nav(); return openTool(() => import("./demo.js"), "landingView", scope); }
   if (h === "/demo" || h.startsWith("/demo/")) { nav(); return openTool(() => import("./demo.js"), "demoView", scope, decodeURIComponent(h.slice(6))); }
+  if (!fb.isConfigured) {
+    nav();
+    if (h === "/giris" || h === "/kayit" || h.startsWith("/odev/") || h.startsWith("/katil") || h.startsWith("/dosya/") || h.startsWith("/yansit-baglan") || h.startsWith("/ders")) {
+      view.innerHTML = shell(`<h1>Firebase yapılandırması eksik</h1>
+        <p>${E(SITE_NAME)} bulut özelliklerinin (giriş, soru bankası, ödev ve yarışma) çalışması için <code>.env.local</code> veya GitHub Actions değişkenlerinde Firebase ayarlarının tanımlanması gerekir.</p>
+        <p class="mu">Eksik anahtarlar: <code>${E((fb.missingConfigKeys || []).join(", "))}</code></p>
+        <div class="row"><a class="btn primary" href="#/demo">Demoyu incele</a><a class="btn" href="#/tanitim">Tanıtım sayfası</a></div>`);
+      return;
+    }
+    return openTool(() => import("./demo.js"), "landingView", scope);
+  }
   // Öğrenciler hesapsız (misafir) katılır
   if (h === "/katil" || h.startsWith("/katil/")) { nav(); return openTool(() => import("./yarisma.js"), "joinView", scope, decodeURIComponent(h.slice(7))); }
   // QR ile telefonda dosya gönderme: hesapsız anonim oturumla çalışır

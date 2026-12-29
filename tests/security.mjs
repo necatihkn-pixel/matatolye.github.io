@@ -87,7 +87,9 @@ try {
     await setDoc(doc(ctx.firestore(),'users/other'),{status:'approved',role:'teacher'});
   });
   const other=env.authenticatedContext('other',{email_verified:true,email:'other@example.org'}).firestore();
-  const admin=env.authenticatedContext('admin',{email_verified:true,email:'kalmehmet33@gmail.com'}).firestore();
+  const admin=env.authenticatedContext('admin',{email_verified:true,email:'claims-admin@example.org',admin:true}).firestore();
+  const fallbackAdmin=env.authenticatedContext('fallbackAdmin',{email_verified:true,email:'necatihkn@gmail.com'}).firestore();
+  const oldAdmin=env.authenticatedContext('oldAdmin',{email_verified:true,email:'kalmehmet33@gmail.com'}).firestore();
   const O=path=>doc(other,path), A=path=>doc(admin,path);
   await check(false,deleteDoc(T('odev/a')));
   await check(false,deleteDoc(T('odev/a/teslim/s')));
@@ -127,6 +129,8 @@ try {
   await check(false,getDocs(collection(teacher,'feedback')));
   await check(true,getDocs(query(collection(teacher,'feedback'),where('uid','==','t'))));
   await check(true,getDocs(collection(admin,'feedback')));
+  await check(true,getDocs(collection(fallbackAdmin,'feedback')));
+  await check(false,getDocs(collection(oldAdmin,'feedback')));
   await check(false,updateDoc(T('feedback/f'),{status:'done'}));
   await check(false,deleteDoc(T('feedback/f')));
   await check(false,updateDoc(A('feedback/f'),{message:'changed'}));

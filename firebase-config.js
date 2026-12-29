@@ -1,9 +1,15 @@
-// Firebase web yapılandırması — kullanıcının kopyaladığı metinle doğrulandı (2026-12-01).
+// Firebase web yapılandırması — değerler ortam değişkenlerinden (.env.local / GitHub Actions vars) okunur.
+const env = import.meta.env || {};
+
 export const firebaseConfig = {
-  apiKey: "AIzaSyA7qZk2uUJhfzgATI3ekUvnrd4be5g--xA",
-  authDomain: "matematik-platformu-57f6e.firebaseapp.com",
-  projectId: "matematik-platformu-57f6e",
-  storageBucket: "matematik-platformu-57f6e.firebasestorage.app",
-  messagingSenderId: "640909853135",
-  appId: "1:640909853135:web:cce351b3330d7e5c7852ba"
+  apiKey: String(env.VITE_FIREBASE_API_KEY || "").trim(),
+  authDomain: String(env.VITE_FIREBASE_AUTH_DOMAIN || "").trim(),
+  projectId: String(env.VITE_FIREBASE_PROJECT_ID || "").trim(),
+  storageBucket: String(env.VITE_FIREBASE_STORAGE_BUCKET || "").trim(),
+  messagingSenderId: String(env.VITE_FIREBASE_MESSAGING_SENDER_ID || "").trim(),
+  appId: String(env.VITE_FIREBASE_APP_ID || "").trim()
 };
+
+const REQUIRED_KEYS = ["apiKey", "authDomain", "projectId", "appId"];
+export const missingFirebaseKeys = REQUIRED_KEYS.filter((k) => !firebaseConfig[k]);
+export const isFirebaseConfigured = missingFirebaseKeys.length === 0;

@@ -1,9 +1,20 @@
 // MatAtölye · PDF motoru: PDF'i cihazda açar, sayfayı çizer, soru numaralarını bulur, kesilen bölgeyi kırpar.
-// Dosya hiçbir sunucuya yüklenmez; her şey tarayıcıda olur.
-const PDFJS = window.__PDFJS_BASE || "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/";
+// Dosya hiçbir sunucuya yüklenmez; PDF.js yerel paketten (CDN bağımlılığı olmadan) yüklenir.
 let lib = null;
 async function pdfjs() {
-  if (!lib) { lib = await import(PDFJS + "pdf.min.mjs"); lib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.mjs"; }
+  if (lib) return lib;
+  if (typeof window !== "undefined" && window.__PDFJS_BASE) {
+    const base = window.__PDFJS_BASE;
+    lib = await import(/* @vite-ignore */ base + "pdf.min.mjs");
+    lib.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
+    return lib;
+  }
+  const [mod, workerMod] = await Promise.all([
+    import("pdfjs-dist/legacy/build/pdf.mjs"),
+    import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")
+  ]);
+  mod.GlobalWorkerOptions.workerSrc = workerMod.default;
+  lib = mod;
   return lib;
 }
 

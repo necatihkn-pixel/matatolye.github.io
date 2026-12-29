@@ -1,224 +1,510 @@
 rules_version = '2';
-// MatAtölye · Firestore güvenlik kuralları (4. adım: yarışma dahil)
-// Yönetici: kalmehmet33@gmail.com
+
+// ===============================================================
+// MatAtölye · Cloud Firestore Güvenlik Kuralları
+// ===============================================================
+//
+// Assumed Data Model:
+//
+// Collection: users/{uid}
+//   - name: string (required, 1..60)
+//   - school: string (required, 1..100)
+//   - branch: string (required, 1..40)
+//   - email: string (required, immutable, matches auth token email)
+//   - kvkk: bool (required, must be true on create, immutable)
+//   - status: string (required, 'pending' on create; admin may set 'pending'|'approved'|'rejected'|'suspended')
+//   - role: string (required, 'teacher' on create, immutable)
+//   - createdAt: timestamp (required, request.time on create, immutable)
+//   - decidedAt: timestamp (optional, set by admin on status update)
+//   Subcollections: users/{uid}/{bucket}/{item}
+//     bucket in ['questions', 'qimg', 'tests', 'comps', 'results', 'folders']
+//     Private workspace accessible only by the approved teacher owner.
+//
+// Collection: odev/{id}
+//   - owner: string (required, immutable, approved teacher uid)
+//   - published: bool (required, false on create, transitions once to true)
+//   - createdAt: timestamp (required, request.time on create, immutable)
+//   - gorunum: string (required, 'puan'|'yok'|'dogru')
+//   - n: int (required, 1..200)
+//   - sure: number (required, 0..600)
+//   - baslangic: timestamp (required)
+//   - bitis: timestamp (required, > baslangic)
+//   - title: string (optional, <= 120)
+//   - testTitle: string (optional, <= 200)
+//   - karistir: bool (optional)
+//   - deleting / deleted: bool (state flags for two-phase tombstone deletion)
+//   Subcollections: starts/{uid}, sorular/{k}, anahtar/{k}, puan/{uid}, teslim/{uid}
+//
+// Collection: feedback/{id}
+//   - uid: string (required, immutable, matches auth uid)
+//   - email: string (required, immutable, matches auth token email)
+//   - kind: string (required, immutable, 'oneri'|'istek'|'hata')
+//   - message: string (required, immutable, 1..1500)
+//   - status: string (required, 'new' on create; admin may set 'new'|'review'|'done')
+//   - createdAt: timestamp (required, request.time on create, immutable)
+//
+// Collection: live/{code}
+//   - owner: string (required, immutable, approved teacher uid)
+//   - kind: string (required, 'birey'|'grup')
+//   - flow: string (required, 'soru'|'asama')
+//   - phase: string (required, 'ready'|'run'|'reveal'|'end')
+//   - run: bool (required)
+//   - st: int (required, 0..50), qi: int (required, 0..200)
+//   - left: number (required, 0..86400000)
+//   - types: map (required, size <= 200)
+//   - Optional: title, groups, choices, speed, wheel, wheelBy, hint, penalty,
+//     stages, roster, res, rev, compId, createdAt, at, first
+//   Subcollections: q/{k}, key/{k}, priv/{pid}, p/{pid}
+//
+// Collection: dosya/{code}  (code matches [A-Z2-9]{20})
+//   - owner: string (required, immutable, approved teacher uid)
+//   - open: bool (required, true on create, transitions once to false)
+//   - createdAt: timestamp (required, request.time on create, immutable)
+//   - expiresAt: timestamp (required, immutable, <= createdAt + 31m)
+//   Subcollections: files/{fid}, chunks/{cid}
+//
+// Collection: rooms/{code}  (code matches [A-Z2-9]{6})
+//   - owner: string (required, immutable, approved teacher uid)
+//   - hostName: string (required, 1..40)
+//   - kind: string (required, immutable, 'cast'|'class')
+//   - title: string (required, 1..80)
+//   - open: bool (required, true on create)
+//   - maxPeers: int (required, 2..4)
+//   - createdAt: timestamp (required, request.time on create, immutable)
+//   - expiresAt: timestamp (required, immutable, <= createdAt + 181m)
+//   - Optional: locked, allowStudentDraw, boardActive, castMode, boardBg,
+//     pageKey, pageImg, aspect, pageNum, pageTotal, docName, laser, reaction
+//   Subcollections: peers/{pid}, signals/{sid}, strokes/{strokeId}, chat/{mid}
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function signedIn() { return request.auth != null; }
-    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
-    function isAdmin() {
-      return signedIn() && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() == 'kalmehmet33@gmail.com';
-    }
-    function isApproved() {
-      return signedIn() && request.auth.token.email_verified == true
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved';
-    }
-    function okText(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
 
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isMe(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Null-safe token email doğrulaması (anonim oturumlarda hata fırlatmaz)
+    function hasVerifiedEmail() {
+      return signedIn() && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function tokenEmail() {
+      return request.auth.token.get('email', '');
+    }
+
+    function hasTokenEmail() {
+      return signedIn()
+        && tokenEmail() is string
+        && tokenEmail().size() > 0;
+    }
+
+    // Yönetici yetkisi: doğrulanmış e-posta + Custom Claim (`admin: true`)
+    // Geçiş dönemi e-posta yedeği (`necatihkn@gmail.com`): `admin: true` Custom Claim
+    // tüm yönetici hesaplarına atandıktan sonra kaldırılabilir.
+    function isAdmin() {
+      return hasVerifiedEmail()
+        && (
+          request.auth.token.get('admin', false) == true
+          || (tokenEmail() is string && tokenEmail().lower() == 'necatihkn@gmail.com')
+        );
+    }
+
+    function isApproved() {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', '') == 'approved';
+    }
+
+    function okText(v, max) {
+      return v is string && v.size() > 0 && v.size() <= max;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUserCreate(d) {
+      return d.keys().hasOnly(['name', 'school', 'branch', 'email', 'kvkk', 'status', 'role', 'createdAt'])
+        && d.keys().hasAll(['name', 'school', 'branch', 'email', 'kvkk', 'status', 'role', 'createdAt'])
+        && okText(d.name, 60)
+        && okText(d.school, 100)
+        && okText(d.branch, 40)
+        && hasTokenEmail()
+        && d.email == tokenEmail()
+        && d.kvkk == true
+        && d.status == 'pending'
+        && d.role == 'teacher'
+        && d.createdAt == request.time;
+    }
+
+    function isValidTeacherProfileUpdate(d, prev) {
+      return d.diff(prev).affectedKeys().hasOnly(['name', 'school', 'branch'])
+        && okText(d.name, 60)
+        && okText(d.school, 100)
+        && okText(d.branch, 40);
+    }
+
+    function isValidAdminUserUpdate(d, prev) {
+      return d.diff(prev).affectedKeys().hasOnly(['status', 'decidedAt'])
+        && d.status in ['pending', 'approved', 'rejected', 'suspended']
+        && (!('decidedAt' in d) || d.decidedAt == request.time || d.decidedAt == prev.get('decidedAt', null));
+    }
+
+    function isValidFeedbackCreate(d) {
+      return d.keys().hasOnly(['uid', 'email', 'kind', 'message', 'status', 'createdAt'])
+        && d.keys().hasAll(['uid', 'email', 'kind', 'message', 'status', 'createdAt'])
+        && d.uid == request.auth.uid
+        && hasTokenEmail()
+        && d.email == tokenEmail()
+        && d.kind in ['oneri', 'istek', 'hata']
+        && okText(d.message, 1500)
+        && d.status == 'new'
+        && d.createdAt == request.time;
+    }
+
+    function isValidFeedbackAdminUpdate(d, prev) {
+      return d.diff(prev).affectedKeys().hasOnly(['status'])
+        && d.status in ['new', 'review', 'done'];
+    }
+
+    // ===============================================================
+    // Kullanıcı Profilleri: users/{uid}
+    // ===============================================================
     match /users/{uid} {
-      // Herkes yalnızca kendi profilini okur; yönetici hepsini.
+      // Herkes yalnızca kendi profilini okur; yönetici hepsini (PII koruması).
       allow read: if isMe(uid) || isAdmin();
 
-      // Kayıt: yalnızca kendi profilini, "bekliyor" durumunda ve öğretmen rolüyle oluşturabilir.
-      allow create: if isMe(uid)
-        && request.resource.data.keys().hasOnly(['name', 'school', 'branch', 'email', 'kvkk', 'status', 'role', 'createdAt'])
-        && okText(request.resource.data.name, 60)
-        && okText(request.resource.data.school, 100)
-        && okText(request.resource.data.branch, 40)
-        && request.resource.data.email == request.auth.token.email
-        && request.resource.data.kvkk == true
-        && request.resource.data.status == 'pending'
-        && request.resource.data.role == 'teacher'
-        && request.resource.data.createdAt == request.time;
+      // Kayıt: yalnızca kendi profilini, "pending" durumunda ve "teacher" rolüyle oluşturabilir.
+      allow create: if isMe(uid) && isValidUserCreate(request.resource.data);
 
-      // Öğretmen yalnızca ad, okul ve branşını değiştirebilir; durumu ve rolü yalnızca yönetici değiştirir.
-      allow update: if isAdmin()
-        || (isMe(uid)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'school', 'branch'])
-            && okText(request.resource.data.name, 60)
-            && okText(request.resource.data.school, 100)
-            && okText(request.resource.data.branch, 40));
+      // Öğretmen yalnızca ad, okul ve branşını değiştirebilir; durumu yalnızca yönetici değiştirir.
+      allow update: if (isAdmin() && isValidAdminUserUpdate(request.resource.data, resource.data))
+        || (isMe(uid) && isValidTeacherProfileUpdate(request.resource.data, resource.data));
 
       allow delete: if isAdmin();
 
-      // Öğretmenin soruları, testleri, sınıfları ve hata defteri (folders/siniflar, folders/hata_defteri): yalnızca onaylı sahibi erişir.
+      // Öğretmenin soruları, testleri, sınıfları ve hata defteri: yalnızca onaylı sahibi erişir.
       match /{bucket}/{item} {
         allow read, write: if isMe(uid) && isApproved()
-          && bucket in ['questions','qimg','tests','comps','results','folders'];
+          && bucket in ['questions', 'qimg', 'tests', 'comps', 'results', 'folders'];
       }
     }
 
-    // ---------- Ödevler: odev/{id} (dijital test) ----------
+    // ===============================================================
+    // Ödevler: odev/{id} (dijital test)
+    // ===============================================================
     // Öğretmen yayınlar (sahibi). Öğrenci hesapsız (anonim) çözer; teslim yalnızca başlangıç-bitiş aralığında, bir kez.
     match /odev/{id} {
       function hw() { return get(/databases/$(database)/documents/odev/$(id)).data; }
-      function owner() { return signedIn() && hw().owner == request.auth.uid && isApproved(); }
+      function owner() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/odev/$(id))
+          && hw().owner == request.auth.uid
+          && isApproved();
+      }
       function deleting() { return hw().get('deleting', false) == true; }
       function ready() { return !deleting() && hw().get('published', true); }
       function windowOpen() { return ready() && request.time >= hw().baslangic && request.time <= hw().bitis; }
+      function hasStarted() {
+        return exists(/databases/$(database)/documents/odev/$(id)/starts/$(request.auth.uid));
+      }
       function started() {
         return get(/databases/$(database)/documents/odev/$(id)/starts/$(request.auth.uid)).data.at;
       }
       function within(grace) {
-        return ready() && started() >= hw().baslangic
-          && request.time <= hw().bitis + duration.value(grace,'s')
-          && (hw().sure == 0 || request.time <= started() + duration.value(int(hw().sure * 60000),'ms') + duration.value(grace,'s'));
+        return ready() && hasStarted() && started() >= hw().baslangic
+          && request.time <= hw().bitis + duration.value(grace, 's')
+          && (hw().sure == 0 || request.time <= started() + duration.value(int(hw().sure * 60000), 'ms') + duration.value(grace, 's'));
       }
+      function isValidOdevCreate(d) {
+        return d.keys().hasOnly(['owner', 'n', 'sure', 'baslangic', 'bitis', 'gorunum', 'published', 'createdAt', 'title', 'testTitle', 'karistir'])
+          && d.keys().hasAll(['owner', 'n', 'sure', 'baslangic', 'bitis', 'gorunum', 'published', 'createdAt'])
+          && d.owner == request.auth.uid
+          && d.published == false
+          && d.createdAt == request.time
+          && d.gorunum in ['puan', 'yok', 'dogru']
+          && d.n is int && d.n > 0 && d.n <= 200
+          && d.sure is number && d.sure >= 0 && d.sure <= 600
+          && d.baslangic is timestamp && d.bitis is timestamp
+          && d.bitis > d.baslangic
+          && (!('title' in d) || (d.title is string && d.title.size() <= 120))
+          && (!('testTitle' in d) || (d.testTitle is string && d.testTitle.size() <= 200))
+          && (!('karistir' in d) || d.karistir is bool);
+      }
+      function isValidOdevUpdate(d, prev) {
+        let prevDeleting = prev.get('deleting', false) == true;
+        let prevReady = !prevDeleting && prev.get('published', true);
+        let prevDeleted = prev.get('deleted', false) == true;
+        return (!prevDeleting && !prevReady && d.get('published', false) == true
+            && d.diff(prev).affectedKeys().hasOnly(['published']))
+          || (!prevDeleting && d.get('deleting', false) == true
+            && d.diff(prev).affectedKeys().hasOnly(['deleting']))
+          || (prevDeleting && !prevDeleted
+            && d.keys().hasOnly(['owner', 'deleting', 'deleted'])
+            && d.keys().hasAll(['owner', 'deleting', 'deleted'])
+            && d.owner == prev.owner
+            && d.deleting == true
+            && d.deleted == true);
+      }
+      function isValidOdevQuestion(d) {
+        return d.keys().hasOnly(['img', 'tur'])
+          && okText(d.img, 950000)
+          && (!('tur' in d) || okText(d.tur, 40));
+      }
+      function isValidOdevKey(d) {
+        return d.keys().hasOnly(['cevap', 'tur'])
+          && d.cevap is string && d.cevap.size() <= 200
+          && (!('tur' in d) || okText(d.tur, 40));
+      }
+      function isValidOdevScore(d) {
+        return d.keys().hasOnly(['d'])
+          && d.d is int && d.d >= 0 && d.d <= hw().n;
+      }
+      function isValidOdevSubmission(d) {
+        return d.keys().hasOnly(['ad', 'cevaplar', 'at'])
+          && d.keys().hasAll(['ad', 'cevaplar', 'at'])
+          && okText(d.ad, 60)
+          && d.cevaplar is map && d.cevaplar.size() <= hw().n
+          && d.at == request.time;
+      }
+
       allow get: if signedIn() && ((!resource.data.get('deleting', false) && resource.data.get('published', true)) || resource.data.owner == request.auth.uid);
       allow list: if isApproved() && resource.data.owner == request.auth.uid;
-      allow create: if isApproved() && request.resource.data.owner == request.auth.uid
-        && !request.resource.data.keys().hasAny(['deleting','deleted'])
-        && request.resource.data.published == false && request.resource.data.createdAt == request.time
-        && request.resource.data.gorunum in ['puan','yok','dogru']
-        && request.resource.data.n is int && request.resource.data.n > 0 && request.resource.data.n <= 200
-        && request.resource.data.sure is number && request.resource.data.sure >= 0 && request.resource.data.sure <= 600
-        && request.resource.data.baslangic is timestamp && request.resource.data.bitis is timestamp
-        && request.resource.data.bitis > request.resource.data.baslangic;
-      allow update: if owner() && (
-        (!deleting() && !ready() && request.resource.data.published == true
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['published']))
-        || (!deleting() && request.resource.data.deleting == true
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleting']))
-        || (deleting() && request.resource.data.keys().hasOnly(['owner','deleting','deleted'])
-          && request.resource.data.owner == resource.data.owner
-          && request.resource.data.deleting == true && request.resource.data.deleted == true));
+      allow create: if isApproved() && isValidOdevCreate(request.resource.data);
+      allow update: if isApproved()
+        && resource.data.owner == request.auth.uid
+        && isValidOdevUpdate(request.resource.data, resource.data);
+
       // Üst belge silinmez: eski bağlantının tekrar kullanılması ve kalan alt kayıtların açılması engellenir.
       match /{bucket}/{item} {
         allow list, delete: if owner() && deleting()
-          && bucket in ['starts','sorular','anahtar','puan','teslim'];
+          && bucket in ['starts', 'sorular', 'anahtar', 'puan', 'teslim'];
       }
       match /starts/{uid} {
         allow get: if isMe(uid) && ready();
-        allow create: if isMe(uid) && windowOpen() && request.resource.data.keys().hasOnly(['at'])
+        allow create: if isMe(uid) && windowOpen()
+          && request.resource.data.keys().hasOnly(['at'])
           && request.resource.data.at == request.time;
       }
       match /sorular/{k} {
         allow get: if owner() || (signedIn() && within(0));
-        allow write: if owner() && !deleting() && !ready();
+        allow create, update: if owner() && !deleting() && !ready()
+          && isValidOdevQuestion(request.resource.data);
       }
       match /anahtar/{k} {
-        allow get: if owner() || (signedIn() && ready() && hw().gorunum == 'dogru' && request.time > hw().bitis + duration.value(10,'s')
+        allow get: if owner() || (signedIn() && ready() && hw().gorunum == 'dogru'
+          && request.time > hw().bitis + duration.value(10, 's')
           && exists(/databases/$(database)/documents/odev/$(id)/teslim/$(request.auth.uid)));
-        allow write: if owner() && !deleting() && !ready();
+        allow create, update: if owner() && !deleting() && !ready()
+          && isValidOdevKey(request.resource.data);
       }
       match /puan/{uid} {
         allow get: if isMe(uid) && ready() && hw().gorunum == 'puan';
         allow create, update: if owner() && ready() && hw().gorunum == 'puan'
-          && request.resource.data.keys().hasOnly(['d']) && request.resource.data.d is int
-          && request.resource.data.d >= 0 && request.resource.data.d <= hw().n;
+          && isValidOdevScore(request.resource.data);
       }
       match /teslim/{uid} {
         allow read: if (isMe(uid) && ready()) || owner();
-        allow create: if isMe(uid) && within(10) && request.resource.data.at == request.time
-          && request.resource.data.keys().hasOnly(['ad','cevaplar','at'])
-          && okText(request.resource.data.ad,60) && request.resource.data.cevaplar is map
-          && request.resource.data.cevaplar.size() <= hw().n;
+        allow create: if isMe(uid) && within(10)
+          && isValidOdevSubmission(request.resource.data);
       }
     }
 
-    // ---------- Öneri / istek kutusu ----------
+    // ===============================================================
+    // Öneri / İstek Kutusu: feedback/{id}
+    // ===============================================================
     match /feedback/{id} {
       allow read: if isAdmin() || (isMe(resource.data.uid) && isApproved());
-      allow create: if isApproved()
-        && request.resource.data.keys().hasOnly(['uid','email','kind','message','status','createdAt'])
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.email == request.auth.token.email
-        && request.resource.data.kind in ['oneri','istek','hata']
-        && okText(request.resource.data.message, 1500)
-        && request.resource.data.status == 'new'
-        && request.resource.data.createdAt == request.time;
-      allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.resource.data.status in ['new','review','done'];
+      allow create: if isApproved() && isValidFeedbackCreate(request.resource.data);
+      allow update: if isAdmin() && isValidFeedbackAdminUpdate(request.resource.data, resource.data);
       allow delete: if isAdmin();
     }
 
-    // ---------- Canlı yarışma: live/{kod} ----------
+    // ===============================================================
+    // Canlı Yarışma: live/{code}
+    // ===============================================================
     // Öğrenciler hesapsız (misafir/anonim) girer. Doğru cevaplar "key" altında, yalnızca öğretmen okur.
     match /live/{code} {
       function game() { return get(/databases/$(database)/documents/live/$(code)).data; }
       function current(k) {
         let g = game();
-        return g.phase == 'run' && g.run && request.time <= g.at + duration.value(int(g.left),'ms')
+        return g.phase == 'run' && g.run == true
+          && 'at' in g && g.at is timestamp
+          && request.time <= g.at + duration.value(int(g.left), 'ms')
           && k in g.types && k.matches(string(g.st) + '_[0-9]+')
           && (g.flow != 'soru' || k == string(g.st) + '_' + string(g.qi));
       }
-      function isOwner() { return signedIn() && get(/databases/$(database)/documents/live/$(code)).data.owner == request.auth.uid && isApproved(); }
+      function isOwner() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/live/$(code))
+          && game().owner == request.auth.uid
+          && isApproved();
+      }
+      function isValidLive(d) {
+        return d.keys().hasOnly([
+            'owner', 'title', 'kind', 'flow', 'groups', 'choices', 'speed',
+            'wheel', 'wheelBy', 'hint', 'penalty', 'stages', 'phase', 'st',
+            'qi', 'run', 'left', 'roster', 'res', 'rev', 'compId', 'types',
+            'createdAt', 'at', 'first'
+          ])
+          && d.keys().hasAll(['owner', 'kind', 'flow', 'phase', 'st', 'qi', 'run', 'left', 'types'])
+          && d.owner is string && d.owner.size() > 0 && d.owner.size() <= 128
+          && d.kind in ['birey', 'grup']
+          && d.flow in ['soru', 'asama']
+          && d.phase in ['ready', 'run', 'reveal', 'end']
+          && d.run is bool
+          && d.st is int && d.st >= 0 && d.st <= 50
+          && d.qi is int && d.qi >= 0 && d.qi <= 200
+          && d.left is number && d.left >= 0 && d.left <= 86400000
+          && d.types is map && d.types.size() <= 200
+          && (!('title' in d) || (d.title is string && d.title.size() <= 120))
+          && (!('groups' in d) || (d.groups is int && d.groups >= 0 && d.groups <= 50))
+          && (!('choices' in d) || (d.choices is int && d.choices >= 2 && d.choices <= 10))
+          && (!('speed' in d) || d.speed is bool)
+          && (!('wheel' in d) || d.wheel is bool)
+          && (!('wheelBy' in d) || d.wheelBy in ['tahta', 'telefon'])
+          && (!('hint' in d) || d.hint is bool)
+          && (!('penalty' in d) || (d.penalty is number && d.penalty >= 0 && d.penalty <= 100))
+          && (!('stages' in d) || (d.stages is list && d.stages.size() <= 50))
+          && (!('roster' in d) || (d.roster is map && d.roster.size() <= 50))
+          && (!('res' in d) || (d.res is map && d.res.size() <= 200))
+          && (!('rev' in d) || (d.rev is int && d.rev >= 0))
+          && (!('compId' in d) || d.compId == null || (d.compId is string && d.compId.size() <= 120))
+          && (!('createdAt' in d) || d.createdAt is timestamp)
+          && (!('at' in d) || d.at is timestamp)
+          && (!('first' in d) || (d.first is map && d.first.size() <= 200));
+      }
+
       allow get: if signedIn();          // kodu bilen okuyabilir; tüm yarışmaları listelemek yasak
-      allow create: if isApproved() && request.resource.data.owner == request.auth.uid;
-      allow update: if isOwner() && isApproved() && request.resource.data.owner == resource.data.owner;
-      allow delete: if isOwner() && isApproved();
+      allow create: if isApproved()
+        && request.resource.data.owner == request.auth.uid
+        && isValidLive(request.resource.data);
+      allow update: if isApproved()
+        && resource.data.owner == request.auth.uid
+        && request.resource.data.owner == resource.data.owner
+        && (!('createdAt' in resource.data) || request.resource.data.get('createdAt', null) == resource.data.createdAt)
+        && isValidLive(request.resource.data);
+      allow delete: if isApproved() && resource.data.owner == request.auth.uid;
 
       match /q/{k} {
         allow read: if isOwner();
-        allow get: if signedIn() && current(k) && exists(/databases/$(database)/documents/live/$(code)/p/$(request.auth.uid)); allow write: if isOwner(); }
-      match /key/{k} { allow read, write: if isOwner(); }
-      match /priv/{pid} { allow read: if isMe(pid) || isOwner(); allow write: if isOwner(); }
+        allow get: if signedIn() && current(k) && exists(/databases/$(database)/documents/live/$(code)/p/$(request.auth.uid));
+        allow write: if isOwner();
+      }
+      match /key/{k} {
+        allow read, write: if isOwner();
+      }
+      match /priv/{pid} {
+        allow read: if isMe(pid) || isOwner();
+        allow write: if isOwner();
+      }
 
       match /p/{pid} {
         function okPlayer(d) {
-          return d.keys().hasOnly(['name', 'slot', 'joined', 'a', 'h', 'spin', 'beat', 'last'])
-            && game().phase != 'end' && d.joined is number && (d.beat == request.time || d.beat == -1 || (resource != null && d.beat == resource.data.beat))
+          return exists(/databases/$(database)/documents/live/$(code))
+            && d.keys().hasOnly(['name', 'slot', 'joined', 'a', 'h', 'spin', 'beat', 'last'])
+            && game().phase != 'end'
+            && d.joined is number
+            && (d.beat == request.time || d.beat == -1 || (resource != null && d.beat == resource.data.beat))
             && (game().kind == 'grup' ? (d.slot is int && d.slot >= 0 && d.slot < game().groups) : (d.slot == null && d.name.size() > 0))
-            && d.name is string && d.name.size() <= 24 && d.a is map && d.h is map && d.spin is map
-            && d.a.size() <= 200 && d.h.size() <= 200 && d.spin.size() <= 50;
+            && d.name is string && d.name.size() <= 24
+            && d.a is map && d.h is map && d.spin is map
+            && d.a.size() <= 200 && d.h.size() <= 200 && d.spin.size() <= 50
+            && (!('last' in d) || (d.last is string && d.last.size() <= 32));
         }
         // Kilitlenen cevap, istenen ipucu ve çark isteği sonradan değiştirilemez ya da silinemez
         function validMove(f) {
           let d = request.resource.data;
           let delta = d[f].diff(resource.data[f]);
-          let k = d.get('last','');
+          let k = d.get('last', '');
           return delta.affectedKeys().size() == 0 || (
             delta.addedKeys().hasOnly([k]) && delta.addedKeys().size() == 1 && delta.affectedKeys().size() == 1
             && (game().kind != 'grup' || game().roster[string(d.slot)] == pid)
             && (f == 'spin'
               ? game().wheel && game().wheelBy != 'tahta' && k == string(game().st) && d[f][k] == true
-                && (game().phase == 'ready' || (game().run && request.time <= game().at + duration.value(int(game().left),'ms')))
-              : current(k) && (f == 'a' ? okText(d[f][k],120) : game().hint && d[f][k] == 1))
+                && (game().phase == 'ready' || (game().run && 'at' in game() && game().at is timestamp && request.time <= game().at + duration.value(int(game().left), 'ms')))
+              : current(k) && (f == 'a' ? okText(d[f][k], 120) : game().hint && d[f][k] == 1))
           );
         }
         allow read: if isMe(pid) || isOwner();
         allow create: if isMe(pid) && okPlayer(request.resource.data)
-          && request.resource.data.a.size() == 0 && request.resource.data.h.size() == 0 && request.resource.data.spin.size() == 0;
-        allow update: if isMe(pid) && okPlayer(request.resource.data) && request.resource.data.joined == resource.data.joined
+          && request.resource.data.a.size() == 0
+          && request.resource.data.h.size() == 0
+          && request.resource.data.spin.size() == 0;
+        allow update: if isMe(pid) && okPlayer(request.resource.data)
+          && request.resource.data.joined == resource.data.joined
           && validMove('a') && validMove('h') && validMove('spin');
         allow delete: if isOwner();
       }
     }
 
-    // ---------- QR ile Dosya Al: dosya/{code} (geçici aktarım) ----------
+    // ===============================================================
+    // QR ile Dosya Al: dosya/{code} (geçici aktarım)
+    // ===============================================================
     // Öğretmen oturum açar; telefon anonim oturumla QR koddan parça halinde dosya gönderir (en fazla ~5 MB).
     match /dosya/{code} {
       function ses() { return get(/databases/$(database)/documents/dosya/$(code)).data; }
-      function owner() { return signedIn() && ses().owner == request.auth.uid && isApproved(); }
-      function canUpload() {
-        return signedIn() && ses().open == true && request.time <= ses().expiresAt;
+      function owner() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/dosya/$(code))
+          && ses().owner == request.auth.uid
+          && isApproved();
       }
+      function canUpload() {
+        return signedIn()
+          && exists(/databases/$(database)/documents/dosya/$(code))
+          && ses().open == true
+          && request.time <= ses().expiresAt;
+      }
+      function isValidDosyaCreate(d) {
+        return d.keys().hasOnly(['owner', 'open', 'createdAt', 'expiresAt'])
+          && d.keys().hasAll(['owner', 'open', 'createdAt', 'expiresAt'])
+          && d.owner == request.auth.uid
+          && d.open == true
+          && d.createdAt == request.time
+          && d.expiresAt is timestamp
+          && d.expiresAt > request.time
+          && d.expiresAt <= request.time + duration.value(31, 'm');
+      }
+      function isValidDosyaFileCreate(d) {
+        return d.keys().hasOnly(['sender', 'name', 'size', 'type', 'chunks', 'note', 'createdAt'])
+          && d.keys().hasAll(['sender', 'name', 'size', 'type', 'chunks', 'note', 'createdAt'])
+          && d.sender == request.auth.uid
+          && okText(d.name, 160)
+          && d.type is string && d.type.size() <= 120
+          && d.size is int && d.size > 0 && d.size <= 5242880
+          && d.chunks is int && d.chunks >= 1 && d.chunks <= 12
+          && d.note is string && d.note.size() <= 200
+          && d.createdAt == request.time;
+      }
+
       allow get: if signedIn() && code.matches('[A-Z2-9]{20}');
       allow create: if isApproved() && code.matches('[A-Z2-9]{20}')
-        && request.resource.data.keys().hasOnly(['owner','open','createdAt','expiresAt'])
-        && request.resource.data.owner == request.auth.uid
-        && request.resource.data.open == true
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.expiresAt is timestamp
-        && request.resource.data.expiresAt > request.time
-        && request.resource.data.expiresAt <= request.time + duration.value(31, 'm');
-      allow update: if owner() && request.resource.data.open == false
+        && isValidDosyaCreate(request.resource.data);
+      allow update: if isApproved()
+        && resource.data.owner == request.auth.uid
+        && resource.data.open == true
+        && request.resource.data.open == false
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['open']);
-      allow delete: if owner();
+      allow delete: if isApproved() && resource.data.owner == request.auth.uid;
 
       match /files/{fid} {
         allow read: if owner();
         allow create: if canUpload() && fid.matches('f_[a-z0-9_]{1,60}')
-          && request.resource.data.keys().hasOnly(['sender','name','size','type','chunks','note','createdAt'])
-          && request.resource.data.sender == request.auth.uid
-          && okText(request.resource.data.name, 160)
-          && request.resource.data.type is string && request.resource.data.type.size() <= 120
-          && request.resource.data.size is int && request.resource.data.size > 0 && request.resource.data.size <= 5242880
-          && request.resource.data.chunks is int && request.resource.data.chunks >= 1 && request.resource.data.chunks <= 12
-          && request.resource.data.note is string && request.resource.data.note.size() <= 200
-          && request.resource.data.createdAt == request.time;
+          && isValidDosyaFileCreate(request.resource.data);
         allow delete: if owner();
       }
 
@@ -230,107 +516,217 @@ service cloud.firestore {
             && d.idx < file.chunks && cid == d.fid + '_' + string(d.idx);
         }
         allow create: if canUpload()
-          && request.resource.data.keys().hasOnly(['sender','fid','idx','data'])
-          && validPart(request.resource.data)
+          && request.resource.data.keys().hasOnly(['sender', 'fid', 'idx', 'data'])
+          && request.resource.data.keys().hasAll(['sender', 'fid', 'idx', 'data'])
           && request.resource.data.sender == request.auth.uid
-          && request.resource.data.fid is string && request.resource.data.fid.size() <= 64
+          && request.resource.data.fid is string && request.resource.data.fid.size() > 0 && request.resource.data.fid.size() <= 64
           && request.resource.data.idx is int && request.resource.data.idx >= 0 && request.resource.data.idx < 12
-          && request.resource.data.data is string && request.resource.data.data.size() <= 750000;
+          && request.resource.data.data is string && request.resource.data.data.size() <= 750000
+          && validPart(request.resource.data);
         allow delete: if owner();
       }
     }
 
-    // ---------- Canlı Ders & Tahtaya Yansıt: rooms/{code} (maks. 4 kişi P2P WebRTC + Ortak Tahta) ----------
+    // ===============================================================
+    // Canlı Ders & Tahtaya Yansıt: rooms/{code}
+    // ===============================================================
     // Öğretmen odayı açar; öğrenciler ve yansıtma cihazları anonim oturumla koda katılır.
     match /rooms/{code} {
+      function roomExists() {
+        return exists(/databases/$(database)/documents/rooms/$(code));
+      }
       function rm() { return get(/databases/$(database)/documents/rooms/$(code)).data; }
-      function isHost() { return signedIn() && rm().owner == request.auth.uid && isApproved(); }
-      function roomActive() { return signedIn() && rm().open == true && request.time <= rm().expiresAt; }
-      function isPeer() { return roomActive() && myPeer().kicked == false; }
-      function myPeer() { return get(/databases/$(database)/documents/rooms/$(code)/peers/$(request.auth.uid)).data; }
+      function isHost() {
+        return signedIn() && roomExists() && rm().owner == request.auth.uid && isApproved();
+      }
+      function roomActive() {
+        return signedIn() && roomExists() && rm().open == true && request.time <= rm().expiresAt;
+      }
+      function myPeerExists() {
+        return exists(/databases/$(database)/documents/rooms/$(code)/peers/$(request.auth.uid));
+      }
+      function myPeer() {
+        return get(/databases/$(database)/documents/rooms/$(code)/peers/$(request.auth.uid)).data;
+      }
+      function isPeer() {
+        return roomActive() && myPeerExists() && myPeer().kicked == false;
+      }
       function canBoardWrite() {
-        return isHost() || (roomActive() && isPeer() && (rm().kind == 'cast' || rm().allowStudentDraw == true || myPeer().canDraw == true));
+        return isHost() || (roomActive() && isPeer() && (rm().kind == 'cast' || rm().get('allowStudentDraw', false) == true || myPeer().canDraw == true));
+      }
+      function isValidLaser(v) {
+        return v == null || (v is map
+          && v.keys().hasOnly(['peerId', 'name', 'x', 'y', 'active', 'at'])
+          && v.peerId is string && v.peerId.size() > 0 && v.peerId.size() <= 128
+          && v.name is string && v.name.size() <= 40
+          && v.x is number && v.y is number
+          && v.active is bool
+          && v.at is number);
+      }
+      function isValidReaction(v) {
+        return v == null || (v is map
+          && v.keys().hasOnly(['id', 'peerId', 'name', 'kind', 'at'])
+          && v.id is string && v.id.size() > 0 && v.id.size() <= 40
+          && v.peerId is string && v.peerId.size() > 0 && v.peerId.size() <= 128
+          && v.name is string && v.name.size() <= 40
+          && v.kind is string && v.kind.size() > 0 && v.kind.size() <= 32
+          && v.at is number);
+      }
+      function isValidRoom(d) {
+        return d.keys().hasOnly([
+            'owner', 'hostName', 'kind', 'title', 'open', 'locked',
+            'allowStudentDraw', 'boardActive', 'castMode', 'maxPeers',
+            'boardBg', 'pageKey', 'pageImg', 'aspect', 'pageNum', 'pageTotal',
+            'docName', 'laser', 'reaction', 'createdAt', 'expiresAt'
+          ])
+          && d.keys().hasAll(['owner', 'hostName', 'kind', 'title', 'open', 'maxPeers', 'createdAt', 'expiresAt'])
+          && d.owner is string && d.owner.size() > 0 && d.owner.size() <= 128
+          && okText(d.hostName, 40)
+          && d.kind in ['cast', 'class']
+          && okText(d.title, 80)
+          && d.open is bool
+          && d.maxPeers is int && d.maxPeers >= 2 && d.maxPeers <= 4
+          && d.createdAt is timestamp
+          && d.expiresAt is timestamp
+          && (!('locked' in d) || d.locked is bool)
+          && (!('allowStudentDraw' in d) || d.allowStudentDraw is bool)
+          && (!('boardActive' in d) || d.boardActive is bool)
+          && (!('castMode' in d) || (d.castMode is string && d.castMode.size() <= 20))
+          && (!('boardBg' in d) || okText(d.boardBg, 20))
+          && (!('pageKey' in d) || (d.pageKey is string && d.pageKey.size() <= 64))
+          && (!('pageImg' in d) || d.pageImg == null || (d.pageImg is string && d.pageImg.size() <= 950000))
+          && (!('aspect' in d) || (d.aspect is number && d.aspect > 0 && d.aspect <= 10))
+          && (!('pageNum' in d) || (d.pageNum is int && d.pageNum >= 1 && d.pageNum <= 2000))
+          && (!('pageTotal' in d) || (d.pageTotal is int && d.pageTotal >= 1 && d.pageTotal <= 2000))
+          && (!('docName' in d) || (d.docName is string && d.docName.size() <= 260))
+          && (!('laser' in d) || isValidLaser(d.laser))
+          && (!('reaction' in d) || isValidReaction(d.reaction));
+      }
+      function isValidPeer(d) {
+        return d.keys().hasOnly([
+            'uid', 'role', 'name', 'canDraw', 'canShare', 'sharing',
+            'kicked', 'forceMuteSeq', 'device', 'audio', 'video',
+            'shareKind', 'screenStreamId', 'handRaised', 'online',
+            'beat', 'joinedAt'
+          ])
+          && d.keys().hasAll(['uid', 'role', 'name', 'canDraw', 'canShare', 'sharing', 'kicked', 'forceMuteSeq'])
+          && d.uid is string && d.uid.size() > 0 && d.uid.size() <= 128
+          && d.role in ['host', 'guest']
+          && okText(d.name, 40)
+          && d.canDraw is bool
+          && d.canShare is bool
+          && d.sharing is bool
+          && d.kicked is bool
+          && d.forceMuteSeq is int && d.forceMuteSeq >= 0 && d.forceMuteSeq <= 10000
+          && (!('device' in d) || (d.device is string && d.device.size() <= 20))
+          && (!('audio' in d) || d.audio is bool)
+          && (!('video' in d) || d.video is bool)
+          && (!('shareKind' in d) || d.shareKind == null || (d.shareKind is string && d.shareKind.size() <= 20))
+          && (!('screenStreamId' in d) || d.screenStreamId == null || (d.screenStreamId is string && d.screenStreamId.size() <= 128))
+          && (!('handRaised' in d) || d.handRaised is bool)
+          && (!('online' in d) || d.online is bool)
+          && (!('beat' in d) || d.beat is timestamp || d.beat is number)
+          && (!('joinedAt' in d) || d.joinedAt is number);
+      }
+      function isValidSignal(d) {
+        return d.keys().hasOnly(['to', 'from', 'kind', 'payload', 'at'])
+          && d.keys().hasAll(['to', 'from', 'kind', 'payload', 'at'])
+          && d.from == request.auth.uid
+          && okText(d.to, 128)
+          && d.kind in ['desc', 'ice']
+          && d.payload is string && d.payload.size() <= 60000
+          && d.at == request.time;
+      }
+      function isValidStroke(d) {
+        return d.keys().hasOnly(['author', 'pageKey', 'tool', 'color', 'width', 'pts', 'x1', 'y1', 'x2', 'y2', 'createdAt'])
+          && d.keys().hasAll(['author', 'pageKey', 'tool', 'color', 'width'])
+          && d.author == request.auth.uid
+          && okText(d.pageKey, 64)
+          && d.tool in ['pen', 'highlighter', 'eraser', 'line', 'rect', 'circle']
+          && okText(d.color, 16)
+          && d.width is number && d.width > 0 && d.width <= 0.1
+          && (!('pts' in d) || (d.pts is string && d.pts.size() <= 30000))
+          && (!('x1' in d) || d.x1 is number)
+          && (!('y1' in d) || d.y1 is number)
+          && (!('x2' in d) || d.x2 is number)
+          && (!('y2' in d) || d.y2 is number)
+          && (!('createdAt' in d) || d.createdAt is number || d.createdAt is timestamp);
+      }
+      function isValidChat(d) {
+        return d.keys().hasOnly(['sender', 'name', 'role', 'text', 'ts', 'at'])
+          && d.keys().hasAll(['sender', 'name', 'role', 'text', 'at'])
+          && d.sender == request.auth.uid
+          && d.name == myPeer().name
+          && okText(d.name, 40)
+          && (d.role == 'guest' || (d.role == 'host' && isHost()))
+          && okText(d.text, 600)
+          && (!('ts' in d) || d.ts is number)
+          && d.at == request.time;
       }
 
       allow get: if signedIn();
       allow create: if isApproved() && code.matches('[A-Z2-9]{6}')
-        && request.resource.data.expiresAt > request.time
-        && request.resource.data.expiresAt <= request.time + duration.value(181, 'm')
+        && isValidRoom(request.resource.data)
         && request.resource.data.owner == request.auth.uid
         && request.resource.data.open == true
-        && request.resource.data.kind in ['cast', 'class']
-        && okText(request.resource.data.title, 80)
-        && okText(request.resource.data.hostName, 40)
-        && request.resource.data.maxPeers is int && request.resource.data.maxPeers >= 2 && request.resource.data.maxPeers <= 4
         && request.resource.data.createdAt == request.time
-        && request.resource.data.expiresAt is timestamp;
-      allow update: if (isHost() && request.resource.data.owner == resource.data.owner && request.resource.data.kind == resource.data.kind && request.resource.data.expiresAt == resource.data.expiresAt)
-        || (roomActive() && isPeer() && rm().kind == 'cast'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['castMode', 'boardBg', 'pageKey', 'pageImg', 'aspect', 'pageNum', 'pageTotal', 'docName', 'laser']))
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(181, 'm');
+      allow update: if isValidRoom(request.resource.data) && (
+        (isApproved()
+          && resource.data.owner == request.auth.uid
+          && areImmutableFieldsUnchanged(['owner', 'kind', 'createdAt', 'expiresAt']))
+        || (roomActive() && isPeer() && resource.data.kind == 'cast'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['castMode', 'boardBg', 'pageKey', 'pageImg', 'aspect', 'pageNum', 'pageTotal', 'docName', 'laser'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['laser']) || request.resource.data.laser == null || request.resource.data.laser.peerId == request.auth.uid))
         || (roomActive() && isPeer()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reaction']))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reaction'])
+          && (request.resource.data.reaction == null || request.resource.data.reaction.peerId == request.auth.uid))
         || (canBoardWrite()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['laser', 'boardBg']));
-      allow delete: if isHost();
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['laser', 'boardBg'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['laser']) || request.resource.data.laser == null || request.resource.data.laser.peerId == request.auth.uid))
+      );
+      allow delete: if isApproved() && resource.data.owner == request.auth.uid;
 
       // Katılımcı listesi & presence (online + beat)
       match /peers/{pid} {
         allow read: if signedIn() && (isHost() || roomActive());
         allow create: if isMe(pid) && roomActive()
-          && (isHost() || rm().locked != true)
+          && isValidPeer(request.resource.data)
+          && (isHost() || rm().get('locked', false) != true)
           && request.resource.data.uid == request.auth.uid
-          && okText(request.resource.data.name, 40)
           && (request.resource.data.role == 'guest' || (request.resource.data.role == 'host' && isHost()))
           && (isHost() || rm().kind == 'cast' || (request.resource.data.canDraw == false && request.resource.data.canShare == false && request.resource.data.sharing == false))
           && request.resource.data.kicked == false
           && request.resource.data.forceMuteSeq == 0;
-        allow update: if isHost()
-          || (isMe(pid) && roomActive()
+        allow update: if isValidPeer(request.resource.data)
+          && areImmutableFieldsUnchanged(['uid', 'role'])
+          && (isHost()
+            || (isMe(pid) && roomActive()
               && resource.data.kicked == false
               && (request.resource.data.sharing == false || resource.data.canShare == true)
-              && request.resource.data.uid == resource.data.uid
-              && request.resource.data.role == resource.data.role
-              && request.resource.data.kicked == resource.data.kicked
-              && request.resource.data.forceMuteSeq == resource.data.forceMuteSeq
-              && request.resource.data.canDraw == resource.data.canDraw
-              && request.resource.data.canShare == resource.data.canShare
-              && okText(request.resource.data.name, 40));
+              && areImmutableFieldsUnchanged(['uid', 'role', 'kicked', 'forceMuteSeq', 'canDraw', 'canShare'])));
         allow delete: if isHost() || (isMe(pid) && resource.data.kicked == false);
       }
 
       // WebRTC sinyalleşme posta kutusu (SDP offer/answer ve paketlenmiş ICE adayları)
       match /signals/{sid} {
         allow read: if signedIn() && ((resource.data.to == request.auth.uid && isPeer()) || isHost());
-        allow create: if roomActive() && isPeer()
-          && request.resource.data.from == request.auth.uid
-          && okText(request.resource.data.to, 128)
-          && request.resource.data.kind in ['desc', 'ice']
-          && request.resource.data.payload is string && request.resource.data.payload.size() <= 60000
-          && request.resource.data.at == request.time;
+        allow create: if roomActive() && isPeer() && isValidSignal(request.resource.data);
         allow delete: if signedIn() && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid || isHost());
       }
 
       // Ortak tahta çizimleri (kalem kalkınca tek belge yazılır; kota dostu)
       match /strokes/{strokeId} {
         allow read: if signedIn() && (isHost() || isPeer());
-        allow create: if canBoardWrite()
-          && request.resource.data.author == request.auth.uid
-          && okText(request.resource.data.pageKey, 64)
-          && request.resource.data.tool in ['pen', 'highlighter', 'eraser', 'line', 'rect', 'circle']
-          && okText(request.resource.data.color, 16)
-          && request.resource.data.width is number && request.resource.data.width > 0 && request.resource.data.width <= 0.1;
+        allow create: if canBoardWrite() && isValidStroke(request.resource.data);
         allow delete: if isHost() || (canBoardWrite() && (rm().kind == 'cast' || resource.data.author == request.auth.uid));
       }
 
       // Canlı ders sohbeti
       match /chat/{mid} {
         allow read: if signedIn() && (isHost() || isPeer());
-        allow create: if roomActive() && isPeer()
-          && request.resource.data.sender == request.auth.uid && request.resource.data.name == myPeer().name
-          && okText(request.resource.data.name, 40)
-          && (request.resource.data.role == 'guest' || (request.resource.data.role == 'host' && isHost()))
-          && okText(request.resource.data.text, 600)
-          && request.resource.data.at == request.time;
+        allow create: if roomActive() && isPeer() && isValidChat(request.resource.data);
         allow delete: if isHost();
       }
     }

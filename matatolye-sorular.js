@@ -21,8 +21,7 @@ import {
   zorlukEtiketi
 } from "./soru-depo.js";
 
-const KATEX_CSS = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css";
-const KATEX_JS = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js";
+/* ---------- Güvenli ve tembel yerel KaTeX çözüm oluşturucu ---------- */
 
 const ICONS = {
   arrow: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18m-8-8 8 8-8 8"/></svg>',
@@ -39,35 +38,19 @@ const ICONS = {
 
 const E = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-/* ---------- Güvenli ve tembel KaTeX çözüm oluşturucu ---------- */
 let katexLoadPromise = null;
 
 function katexYukle() {
   if (globalThis.katex?.render) return Promise.resolve(globalThis.katex);
   if (katexLoadPromise) return katexLoadPromise;
-  katexLoadPromise = new Promise(resolve => {
-    if (typeof document === "undefined") return resolve(null);
-    if (!document.querySelector('link[data-katex="1"]')) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = KATEX_CSS;
-      link.dataset.katex = "1";
-      document.head.append(link);
-    }
-    const existing = document.querySelector('script[data-katex="1"]');
-    if (existing) {
-      existing.addEventListener("load", () => resolve(globalThis.katex || null), { once: true });
-      existing.addEventListener("error", () => resolve(null), { once: true });
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = KATEX_JS;
-    script.defer = true;
-    script.dataset.katex = "1";
-    script.onload = () => resolve(globalThis.katex || null);
-    script.onerror = () => resolve(null);
-    document.head.append(script);
-  });
+  katexLoadPromise = Promise.all([
+    import("katex"),
+    import("katex/dist/katex.min.css")
+  ]).then(([mod]) => {
+    const k = mod?.default || mod || null;
+    if (k?.render) globalThis.katex = k;
+    return k?.render ? k : null;
+  }).catch(() => null);
   return katexLoadPromise;
 }
 

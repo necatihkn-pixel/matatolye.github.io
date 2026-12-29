@@ -1,31 +1,33 @@
 // Firebase bağlantı katmanı: uygulamanın geri kalanı Firebase'i yalnızca bu dosya üzerinden kullanır.
 import { memo, mapLimit, shortCache } from "./perf.js";
 import { ADMIN_EMAIL } from "./config.js";
-import { firebaseConfig } from "./firebase-config.js";
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { firebaseConfig, isFirebaseConfigured, missingFirebaseKeys } from "./firebase-config.js";
+import { initializeApp } from "firebase/app";
 import {
   initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   signOut, sendEmailVerification, sendPasswordResetEmail, reload, signInAnonymously
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+} from "firebase/auth";
 import {
   getFirestore, initializeFirestore, doc, getDoc, getDocFromServer, setDoc, updateDoc, collection, query, where, getDocs, getDocsFromServer, limit, serverTimestamp, orderBy, writeBatch, deleteDoc, onSnapshot
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+} from "firebase/firestore";
 
-const app = initializeApp(firebaseConfig);
+const app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
 // E-posta/şifre ve anonim giriş için popup/redirect iframe'i gerekmiyor.
-const auth = initializeAuth(app, {
+const auth = app ? initializeAuth(app, {
   persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence]
-});
-auth.languageCode = "tr";
+}) : null;
+if (auth) auth.languageCode = "tr";
 // MEB/FATİH, vekil sunucu ve önizleme iframe'lerinde WebChannel/FetchStream takılmasını önlemek için XHR long-polling kullan.
-let db;
-try {
-  db = initializeFirestore(app, {
-    experimentalForceLongPolling: true,
-    useFetchStreams: false
-  });
-} catch {
-  db = getFirestore(app);
+let db = null;
+if (app) {
+  try {
+    db = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      useFetchStreams: false
+    });
+  } catch {
+    db = getFirestore(app);
+  }
 }
 
 const isOfflineErr = e =>
@@ -94,21 +96,57 @@ async function readDocData(segments) {
   }
 }
 
-const cache = uid => ({ uid, qs: null, tests: null, comps: null, classes: null, mistakes: null, fetching: memo({maxEntries:0}), img: memo({maxEntries:80,maxWeight:16000000,weight:s=>s.length}), scores: memo({maxEntries:1000}), feedback: shortCache(), users: shortCache(), tok: null });
+const cache = uid => ({ uid, isAdminClaim: false, claimsLoaded: false, qs: null, tests: null, comps: null, classes: null, mistakes: null, fetching: memo({maxEntries:0}), img: memo({maxEntries:80,maxWeight:16000000,weight:s=>s.length}), scores: memo({maxEntries:1000}), feedback: shortCache(), users: shortCache(), tok: null });
 let C = cache(null);  // Her oturumun önbelleği ayrı; eski isteğin cevabı yeni oturuma yazılmaz.
 const reset = uid => { C = cache(uid); };
-onAuthStateChanged(auth, u => { if ((u?.uid || null) !== C.uid) reset(u?.uid || null); });
+const isFallbackAdminEmail = u => !!ADMIN_EMAIL && !!u?.email && u.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+const hasAdminAccess = (u = auth?.currentUser, session = C) =>
+  !!u && u.emailVerified && session.uid === u.uid && (session.isAdminClaim || isFallbackAdminEmail(u));
+
+async function refreshClaims(force = false) {
+  const u = auth?.currentUser;
+  if (!u || u.isAnonymous) return false;
+  const session = C;
+  const res = await u.getIdTokenResult(force);
+  if (C !== session || session.uid !== u.uid) return false;
+  session.isAdminClaim = res.claims?.admin === true || res.claims?.role === "admin";
+  session.claimsLoaded = true;
+  return session.isAdminClaim;
+}
+
+if (auth) {
+  onAuthStateChanged(auth, u => {
+    if ((u?.uid || null) !== C.uid) reset(u?.uid || null);
+    if (u && !u.isAnonymous) refreshClaims(false).catch(() => {});
+  });
+}
 
 export const fb = {
-  onAuth: cb => onAuthStateChanged(auth, cb),
-  user: () => auth.currentUser,
+  isConfigured: isFirebaseConfigured,
+  missingConfigKeys: missingFirebaseKeys,
+  onAuth: cb => auth ? onAuthStateChanged(auth, cb) : (queueMicrotask(() => cb(null)), () => {}),
+  user: () => auth?.currentUser || null,
+  isAdmin: () => hasAdminAccess(),
   signUp: (email, pw) => createUserWithEmailAndPassword(auth, email, pw),
   signIn: (email, pw) => signInWithEmailAndPassword(auth, email, pw),
-  signOut: () => signOut(auth),
+  signOut: () => auth ? signOut(auth) : Promise.resolve(),
   sendVerify: () => sendEmailVerification(auth.currentUser),
-  reloadUser: async () => { await reload(auth.currentUser); await auth.currentUser.getIdToken(true); return auth.currentUser; },
-  // Doğrulama başka sekmede/cihazda yapıldıysa eldeki kimlik anahtarı eski kalır; veritabanı için tazele.
-  syncToken: async () => { const u = auth.currentUser; if (!u || !u.emailVerified) return; const r = await u.getIdTokenResult(); if (!r.claims.email_verified) await u.getIdToken(true); },
+  reloadUser: async () => { await reload(auth.currentUser); await auth.currentUser.getIdToken(true); await refreshClaims(true); return auth.currentUser; },
+  // Doğrulama veya Custom Claims başka sekmede/cihazda güncellendiyse kimlik anahtarını tazele.
+  syncToken: async () => {
+    const u = auth?.currentUser;
+    if (!u || !u.emailVerified) return;
+    const r = await u.getIdTokenResult();
+    if (!r.claims.email_verified) {
+      await u.getIdToken(true);
+      await refreshClaims(true);
+      return;
+    }
+    if (C.uid === u.uid) {
+      C.isAdminClaim = r.claims?.admin === true || r.claims?.role === "admin";
+      C.claimsLoaded = true;
+    }
+  },
   resetPw: email => sendPasswordResetEmail(auth, email),
   getProfile: async uid => {
     const session = C;
@@ -122,9 +160,10 @@ export const fb = {
   createProfile: (uid, data) => setDoc(doc(db, "users", uid), { ...data, status: "pending", role: "teacher", createdAt: serverTimestamp() }),
   updateProfile: (uid, data) => updateDoc(doc(db, "users", uid), data),
   listUsers: async (force = false) => {
-    const session = C, uid = auth.currentUser?.uid;
-    const authorized = () => !!uid && C === session && session.uid === uid && auth.currentUser?.uid === uid
-      && auth.currentUser?.emailVerified && auth.currentUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    const session = C, uid = auth?.currentUser?.uid;
+    if (uid && !session.claimsLoaded) await refreshClaims(false).catch(() => {});
+    const authorized = () => !!uid && C === session && session.uid === uid && auth?.currentUser?.uid === uid
+      && hasAdminAccess(auth.currentUser, session);
     if (!authorized()) throw new Error("Yönetici oturumu gerekli.");
     const load = async () => (await getDocsFromServer(collection(db, "users"))).docs.map(d => ({ id: d.id, ...d.data() }));
     const rows = await session.users.read(load,force);
@@ -312,8 +351,9 @@ export const fb = {
     const q = admin ? ref : query(ref, where("uid", "==", uid));
     const load = async () => (await getDocsFromServer(q)).docs.map(d => ({ id: d.id, ...d.data() }));
     const session = C;
-    const authorized = () => C === session && session.uid === uid && auth.currentUser?.uid === uid
-      && auth.currentUser?.emailVerified && auth.currentUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    if (admin && auth?.currentUser?.uid === uid && !session.claimsLoaded) await refreshClaims(false).catch(() => {});
+    const authorized = () => C === session && session.uid === uid && auth?.currentUser?.uid === uid
+      && hasAdminAccess(auth.currentUser, session);
     // Öğretmenlerin kendi mesajları her zaman sunucudan; yönetici önbelleği sadece RAM ve aynı yetkili oturumda.
     if (!admin || !authorized()) return load();
     const rows = await session.feedback.read(load, force);

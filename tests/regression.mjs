@@ -55,12 +55,14 @@ test('Test listesi yüklenemezse hata metni güvenle gösterilir ve tekrar denen
  assert.equal(calls,2);
 });
 
-test('Tüm yerel JS bağımlılıkları aynı sürümlü importmap içinde',()=>{
+test('Tüm yerel JS bağımlılıkları mevcut dosyalara işaret eder ve harici CDN/importmap kalıntısı yoktur',()=>{
  const html=readFileSync('index.html','utf8');
- const imports=JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]).imports;
- for(const f of readdirSync('.').filter(f=>f.endsWith('.js'))){
+ assert.equal(/<script type="importmap">/i.test(html),false,'manuel importmap kaldırılmalı');
+ assert.equal(/gstatic\.com\/firebasejs|cdn\.jsdelivr\.net/i.test(html),false,'harici CDN bağımlılığı olmamalı');
+ const existing=new Set(readdirSync('.'));
+ for(const f of readdirSync('.').filter(f=>f.endsWith('.js') && f!=='vite.config.js')){
   const s=readFileSync(f,'utf8');
-  for(const m of s.matchAll(/from ["'](\.\/[\w.-]+\.js)["']/g))assert.equal(imports[m[1]],m[1]+'?v=43',m[1]);
+  for(const m of s.matchAll(/from ["']\.\/([\w.-]+\.(?:js|css))(?:\?url)?["']/g))assert(existing.has(m[1]),`${f} -> ${m[1]}`);
  }
 });
 test('A4 soru yerleşimi: 480 kombinasyon, başlık/altbilgi sınırları ve en-boy oranı',()=>{
